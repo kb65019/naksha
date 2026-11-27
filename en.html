@@ -1271,65 +1271,133 @@ const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFz
 const sbClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON, { realtime:{ params:{ eventsPerSecond:2 } } });
 
 /* ── INVENTORY SYNC (same as Arabic version) ── */
-function updateCardUI(productName, status){
-  document.querySelectorAll('.mcard').forEach(card=>{
-    try{
-      const d=JSON.parse(card.dataset.item);
-      if(d.name!==productName && d.nameAr!==productName) return;
-      const btn=card.querySelector('.btn-add-item');
-      const ov=card.querySelector('.mcard-overlay');
-      if(status==='no'){
-        if(btn){btn.innerHTML='Out of Stock';btn.disabled=true;btn.style.cssText='background:linear-gradient(135deg,#444,#222);cursor:not-allowed;opacity:.7';}
-        card.style.opacity='.6';
-        if(ov) ov.innerHTML='<span style="font-size:.95rem;color:#fff;background:rgba(0,0,0,.7);padding:8px 18px;border-radius:8px;font-weight:800">Out of Stock</span>';
-      } else {
-        if(btn){btn.innerHTML='Add <i class="fas fa-plus"></i>';btn.disabled=false;btn.style.cssText='';}
-        card.style.opacity='1';
-        if(ov) ov.innerHTML='<i class="fas fa-plus-circle"></i>';
-        bindCardBtn(card);
+function isOnline() {
+  return navigator.onLine !== false;
+}
+
+function updateCardUI(productName, status) {
+  document.querySelectorAll('.mcard').forEach(card => {
+    try {
+      const item = JSON.parse(card.dataset.item);
+      if (item.name !== productName && item.nameAr !== productName) return;
+
+      const button = card.querySelector('.btn-add-item');
+      const overlay = card.querySelector('.mcard-overlay');
+      if (status === 'no') {
+        if (button) {
+          button.textContent = 'Out of Stock';
+          button.disabled = true;
+          button.style.cssText = 'background:linear-gradient(135deg,#444,#222);cursor:not-allowed;opacity:.7';
+        }
+        card.style.opacity = '.6';
+        if (overlay) {
+          overlay.innerHTML = '<span style="font-size:.95rem;color:#fff;background:rgba(0,0,0,.7);padding:8px 18px;border-radius:8px;font-weight:800">Out of Stock</span>';
+        }
+        return;
       }
-    }catch{}
+
+      if (button) {
+        button.innerHTML = 'Add <i class="fas fa-plus"></i>';
+        button.disabled = false;
+        button.style.cssText = '';
+      }
+      card.style.opacity = '1';
+      if (overlay) overlay.innerHTML = '<i class="fas fa-plus-circle"></i>';
+      bindCardBtn(card);
+    } catch (err) {
+      console.warn('Could not update inventory card:', err);
+    }
   });
 }
 
-function isOnline(){return navigator.onLine!==false;}
-async function withRetry(fn,retries=3,baseMs=1500){for(let a=0;a<=retries;a++){try{return await fn();}catch(err){if(a===retries)throw err;await new Promise(r=>setTimeout(r,baseMs*2**a));}}}
-let lastSyncMs=0;
-async function syncMenu(){
-  if(Date.now()-lastSyncMs<5000||!isOnline()) return;
-  try{
-    await withRetry(async()=>{
-      const{data,error}=await sbClient.from('inventory').select('product_name,status');
-      if(error) throw new Error(error.message);
-      data.forEach(row=>updateCardUI(row.product_name,row.status));
-      lastSyncMs=Date.now();
-    });
-  }catch(err){console.warn('syncMenu failed:',err.message);}
+let lastSyncMs = 0;
+let syncInFlight = null;
+
+async function syncMenu(force = false) {
+  if (!isOnline() || document.hidden) return;
+  if (syncInFlight) return syncInFlight;
+  if (!force && Date.now() - lastSyncMs < 30000) return;
+
+  syncInFlight = (async () => {
+    try {
+      const { data, error } = await sbClient
+        .from('inventory')
+        .select('product_name,status');
+
+      if (error) throw error;
+      data.forEach(row => updateCardUI(row.product_name, row.status));
+      lastSyncMs = Date.now();
+    } catch (err) {
+      console.warn('Supabase inventory sync failed:', err.message);
+    } finally {
+      syncInFlight = null;
+    }
+  })();
+
+  return syncInFlight;
 }
 
-let rtChannel=null,rtRetryTimer=null;
-function subscribeRealtime(){
-  if(!isOnline()) return;
-  if(rtChannel){sbClient.removeChannel(rtChannel);rtChannel=null;}
-  rtChannel=sbClient.channel('inventory-live-en')
-    .on('postgres_changes',{event:'UPDATE',schema:'public',table:'inventory'},payload=>updateCardUI(payload.new.product_name,payload.new.status))
-    .subscribe(status=>{
-      if(status==='SUBSCRIBED'){clearTimeout(rtRetryTimer);}
-      if(['CHANNEL_ERROR','TIMED_OUT','CLOSED'].includes(status)){clearTimeout(rtRetryTimer);rtRetryTimer=setTimeout(()=>{if(isOnline())subscribeRealtime();},10000);}
-    });
+let rtChannel = null;
+let rtRetryTimer = null;
+
+function subscribeRealtime() {
+  if (!isOnline() || document.hidden || rtChannel) return;
+
+  const channel = sbClient.channel('inventory-live')
+    .on(
+      'postgres_changes',
+      { event: 'UPDATE', schema: 'public', table: 'inventory' },
+      payload => updateCardUI(payload.new.product_name, payload.new.status)
+    );
+
+  rtChannel = channel;
+
+  channel.subscribe(status => {
+    if (!['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) return;
+
+    if (rtChannel === channel) rtChannel = null;
+    sbClient.removeChannel(channel);
+
+    clearTimeout(rtRetryTimer);
+    if (isOnline() && !document.hidden) {
+      rtRetryTimer = setTimeout(async () => {
+        await syncMenu(true);
+        subscribeRealtime();
+      }, 15000);
+    }
+  });
 }
 
-let isIdle=false,idleTimer=null,pollTimer=null;
-async function goIdle(){if(isIdle)return;isIdle=true;if(rtChannel){await sbClient.removeChannel(rtChannel);rtChannel=null;}pollTimer=setInterval(syncMenu,60000);}
-async function goActive(){if(!isIdle)return;isIdle=false;clearInterval(pollTimer);pollTimer=null;await syncMenu();subscribeRealtime();}
-function resetIdleTimer(){clearTimeout(idleTimer);if(isIdle)goActive();idleTimer=setTimeout(goIdle,120000);}
+function stopRealtime() {
+  clearTimeout(rtRetryTimer);
+  rtRetryTimer = null;
 
-window.addEventListener('online',()=>{syncMenu();if(!isIdle)subscribeRealtime();});
-window.addEventListener('offline',()=>{clearTimeout(rtRetryTimer);if(rtChannel){sbClient.removeChannel(rtChannel);rtChannel=null;}});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)goIdle();else resetIdleTimer();});
-['mousemove','mousedown','keypress','touchstart','scroll','click'].forEach(ev=>document.addEventListener(ev,resetIdleTimer,{passive:true}));
-(async()=>{await syncMenu();subscribeRealtime();resetIdleTimer();})();
+  if (!rtChannel) return;
+  const channel = rtChannel;
+  rtChannel = null;
+  sbClient.removeChannel(channel);
+}
+
+async function activateInventory() {
+  if (!isOnline() || document.hidden) return;
+  await syncMenu(true);
+  subscribeRealtime();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopRealtime();
+  else activateInventory();
+});
+
+window.addEventListener('online', activateInventory);
+window.addEventListener('offline', stopRealtime);
+window.addEventListener('pagehide', stopRealtime);
+
+activateInventory();
+
 </script>
   <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "93397fa75cb84a48be0f912a48bd0180"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
+
+
