@@ -3672,10 +3672,10 @@
 
 
 
-    
 
 
-    
+
+
     /* ── GLOBALS ── */
     let cart = [], cartIdCounter = 1, currentItem = null, modalQty = 1;
     const $ = id => document.getElementById(id);
@@ -4327,46 +4327,92 @@
       }
     }
 
-    let lastSyncMs = 0;
-    async function syncMenu() {
-      if (Date.now() - lastSyncMs < 5000 || !isOnline()) return;
-      try {
-        await withRetry(async () => {
-          const { data, error } = await sbClient.from('inventory').select('product_name,status');
-          if (error) throw new Error(error.message);
-          data.forEach(row => updateCardUI(row.product_name, row.status));
-          lastSyncMs = Date.now();
-        });
-      } catch (err) { console.warn('Supabase syncMenu failed:', err.message); }
+
+let lastSyncMs = 0;
+let syncInFlight = null;
+
+async function syncMenu(force = false) {
+  if (!isOnline() || document.hidden) return;
+  if (syncInFlight) return syncInFlight;
+  if (!force && Date.now() - lastSyncMs < 30000) return;
+
+  syncInFlight = (async () => {
+    try {
+      const { data, error } = await sbClient
+        .from('inventory')
+        .select('product_name,status');
+
+      if (error) throw error;
+      data.forEach(row => updateCardUI(row.product_name, row.status));
+      lastSyncMs = Date.now();
+    } catch (err) {
+      console.warn('Supabase inventory sync failed:', err.message);
+    } finally {
+      syncInFlight = null;
     }
+  })();
 
-    let rtChannel = null, rtRetryTimer = null;
-    function subscribeRealtime() {
-      if (!isOnline()) return;
-      if (rtChannel) { sbClient.removeChannel(rtChannel); rtChannel = null; }
-      rtChannel = sbClient.channel('inventory-live')
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'inventory' }, payload => updateCardUI(payload.new.product_name, payload.new.status))
-        .subscribe(status => {
-          if (status === 'SUBSCRIBED') { clearTimeout(rtRetryTimer); }
-          if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
-            clearTimeout(rtRetryTimer);
-            rtRetryTimer = setTimeout(() => { if (isOnline()) subscribeRealtime(); }, 10000);
-          }
-        });
+  return syncInFlight;
+}
+
+let rtChannel = null;
+let rtRetryTimer = null;
+
+function subscribeRealtime() {
+  if (!isOnline() || document.hidden || rtChannel) return;
+
+  const channel = sbClient.channel('inventory-live')
+    .on(
+      'postgres_changes',
+      { event: 'UPDATE', schema: 'public', table: 'inventory' },
+      payload => updateCardUI(payload.new.product_name, payload.new.status)
+    );
+
+  rtChannel = channel;
+
+  channel.subscribe(status => {
+    if (!['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) return;
+
+    if (rtChannel === channel) rtChannel = null;
+    sbClient.removeChannel(channel);
+
+    clearTimeout(rtRetryTimer);
+    if (isOnline() && !document.hidden) {
+      rtRetryTimer = setTimeout(async () => {
+        await syncMenu(true);
+        subscribeRealtime();
+      }, 15000);
     }
+  });
+}
 
-    let isIdle = false, idleTimer = null, pollTimer = null;
-    async function goIdle() { if (isIdle) return; isIdle = true; if (rtChannel) { await sbClient.removeChannel(rtChannel); rtChannel = null; } pollTimer = setInterval(syncMenu, 60000); }
-    async function goActive() { if (!isIdle) return; isIdle = false; clearInterval(pollTimer); pollTimer = null; await syncMenu(); subscribeRealtime(); }
-    function resetIdleTimer() { clearTimeout(idleTimer); if (isIdle) goActive(); idleTimer = setTimeout(goIdle, 120000); }
+function stopRealtime() {
+  clearTimeout(rtRetryTimer);
+  rtRetryTimer = null;
 
-    window.addEventListener('online', () => { syncMenu(); if (!isIdle) subscribeRealtime(); });
-    window.addEventListener('offline', () => { clearTimeout(rtRetryTimer); if (rtChannel) { sbClient.removeChannel(rtChannel); rtChannel = null; } });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) goIdle(); else resetIdleTimer(); });
-    ['mousemove', 'mousedown', 'keypress', 'touchstart', 'scroll', 'click'].forEach(ev => document.addEventListener(ev, resetIdleTimer, { passive: true }));
+  if (!rtChannel) return;
+  const channel = rtChannel;
+  rtChannel = null;
+  sbClient.removeChannel(channel);
+}
 
-    (async () => { await syncMenu(); subscribeRealtime(); resetIdleTimer(); })();
-  </script>
+async function activateInventory() {
+  if (!isOnline() || document.hidden) return;
+  await syncMenu(true);
+  subscribeRealtime();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopRealtime();
+  else activateInventory();
+});
+
+window.addEventListener('online', activateInventory);
+window.addEventListener('offline', stopRealtime);
+window.addEventListener('pagehide', stopRealtime);
+
+activateInventory();  </script>
 </body>
 
 </html>
+
