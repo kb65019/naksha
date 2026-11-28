@@ -2,6 +2,9 @@
 <html lang="ar" dir="rtl">
 
 <head>
+  <link rel="icon" type="image/png" sizes="32x32" href="img/naksha logo.png" />
+<link rel="icon" type="image/png" sizes="192x192" href="img/naksha logo.png" />
+<link rel="apple-touch-icon" href="img/naksha logo.png" />
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0A0A0A" />
@@ -3511,7 +3514,7 @@
         <p><i class="fas fa-phone"></i><a href="tel:+962790697666"><span dir="ltr">+962 790 697 666</span></a></p>
       </div>
     </div>
-    <div class="footer-bottom">© 2025 نكشه المركزي — جميع الحقوق محفوظة kb - الاصدار 2.1</div>
+    <div class="footer-bottom">© 2025 Naksha Al-Markazi — All Rights Reserved | Crafted by Khaled Badran · v2.2</div>
   </footer>
 
   <!-- OPTIONS MODAL -->
@@ -4300,26 +4303,36 @@
     const sbClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON, { realtime: { params: { eventsPerSecond: 2 } } });
 
     function updateCardUI(productName, status) {
-      document.querySelectorAll('.mcard').forEach(card => {
-        try {
-          const d = JSON.parse(card.dataset.item);
-          if (d.name !== productName) return;
-          const btn = card.querySelector('.btn-add-item');
-          const ov = card.querySelector('.mcard-overlay');
-          if (status === 'no') {
-            if (btn) { btn.innerHTML = 'نفذت الكمية'; btn.disabled = true; btn.style.cssText = 'background:linear-gradient(135deg,#444,#222);cursor:not-allowed;opacity:.7'; }
-            card.style.opacity = '.6';
-            if (ov) ov.innerHTML = '<span style="font-size:.95rem;color:#fff;background:rgba(0,0,0,.7);padding:8px 18px;border-radius:8px;font-weight:800">نفذت الكمية</span>';
-          } else {
-            if (btn) { btn.innerHTML = 'أضف <i class="fas fa-plus"></i>'; btn.disabled = false; btn.style.cssText = ''; }
-            card.style.opacity = '1';
-            if (ov) ov.innerHTML = '<i class="fas fa-plus-circle"></i>';
-            bindCardBtn(card);
-          }
-        } catch { }
-      });
-    }
+  document.querySelectorAll('.mcard').forEach(card => {
+    try {
+      const d = JSON.parse(card.dataset.item);
+      if (d.name !== productName) return;
+      if (card.dataset.invStatus === status) return;
+      card.dataset.invStatus = status;
 
+      const btn = card.querySelector('.btn-add-item');
+      const ov = card.querySelector('.mcard-overlay');
+      if (status === 'no') {
+        if (btn) {
+          btn.innerHTML = 'نفذت الكمية';
+          btn.disabled = true;
+          btn.style.cssText = 'background:linear-gradient(135deg,#444,#222);cursor:not-allowed;opacity:.7';
+        }
+        card.style.opacity = '.6';
+        if (ov) ov.innerHTML = '<span style="font-size:.95rem;color:#fff;background:rgba(0,0,0,.7);padding:8px 18px;border-radius:8px;font-weight:800">نفذت الكمية</span>';
+      } else {
+        if (btn) {
+          btn.innerHTML = 'أضف <i class="fas fa-plus"></i>';
+          btn.disabled = false;
+          btn.style.cssText = '';
+        }
+        card.style.opacity = '1';
+        if (ov) ov.innerHTML = '<i class="fas fa-plus-circle"></i>';
+        bindCardBtn(card);
+      }
+    } catch {}
+  });
+}
     function isOnline() { return navigator.onLine !== false; }
     async function withRetry(fn, retries = 3, baseMs = 1500) {
       for (let a = 0; a <= retries; a++) {
@@ -4361,11 +4374,15 @@ let rtRetryTimer = null;
 function subscribeRealtime() {
   if (!isOnline() || document.hidden || rtChannel) return;
 
-  const channel = sbClient.channel('inventory-live')
+const channel = sbClient.channel('inventory-live')
     .on(
       'postgres_changes',
       { event: 'UPDATE', schema: 'public', table: 'inventory' },
-      payload => updateCardUI(payload.new.product_name, payload.new.status)
+      payload => {
+        if (payload?.new?.product_name && payload?.new?.status) {
+          updateCardUI(payload.new.product_name, payload.new.status);
+        }
+      }
     );
 
   rtChannel = channel;
