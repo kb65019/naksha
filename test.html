@@ -2,6 +2,9 @@
 <html lang="ar" dir="rtl">
 
 <head>
+  <link rel="icon" type="image/png" sizes="32x32" href="img/naksha logo.png" />
+<link rel="icon" type="image/png" sizes="192x192" href="img/naksha logo.png" />
+<link rel="apple-touch-icon" href="img/naksha logo.png" />
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0A0A0A" />
@@ -4370,7 +4373,7 @@ let rtRetryTimer = null;
 
 function subscribeRealtime() {
   if (!isOnline() || document.hidden || rtChannel) return;
-  
+
 const channel = sbClient.channel('inventory-live')
     .on(
       'postgres_changes',
